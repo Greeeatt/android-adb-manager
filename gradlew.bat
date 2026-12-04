@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set GRADLE_VERSION=8.10.2
+set GRADLE_VERSION=8.14.4
 set GRADLE_HOME_DIR=%USERPROFILE%\.gradle\wrapper\dists\gradle-%GRADLE_VERSION%-bin\local
 set GRADLE_BIN=%GRADLE_HOME_DIR%\gradle-%GRADLE_VERSION%\bin\gradle.bat
 if not exist "%GRADLE_BIN%" (
