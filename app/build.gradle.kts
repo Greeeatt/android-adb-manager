@@ -46,7 +46,11 @@ android {
             excludes += setOf(
                 "META-INF/AL2.0",
                 "META-INF/LGPL2.1",
-                "META-INF/versions/**"
+                "META-INF/versions/**",
+                "META-INF/LICENSE.md",
+                "META-INF/NOTICE.md",
+                "META-INF/LICENSE",
+                "META-INF/NOTICE"
             )
         }
     }
