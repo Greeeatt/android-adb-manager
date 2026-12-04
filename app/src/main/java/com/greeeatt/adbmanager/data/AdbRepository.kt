@@ -99,7 +99,7 @@ class AdbRepository(context: Context) {
         requireNotNull(client) { "Сначала подключитесь к ADB" }.sync.pull(remotePath, output)
     }
 
-    fun isConnected(): Boolean = client?.isClosed == false
+    fun isConnected(): Boolean = client != null
 
     fun disconnect() = closeClient()
 
