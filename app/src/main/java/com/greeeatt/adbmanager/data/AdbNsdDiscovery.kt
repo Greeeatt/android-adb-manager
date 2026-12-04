@@ -17,7 +17,10 @@ data class AdbServiceRecord(
     val type: String,
     val host: String,
     val port: Int
-)
+) {
+    val isPairing: Boolean
+        get() = type.contains("pairing", ignoreCase = true)
+}
 
 class AdbNsdDiscovery(context: Context) {
     companion object {
