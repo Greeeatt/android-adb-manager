@@ -1,6 +1,8 @@
 package com.greeeatt.adbmanager.ui
 
+import android.Manifest
 import android.content.ClipData
+import android.content.pm.PackageManager
 import android.os.Build
 import android.content.ClipboardManager
 import android.content.Context
@@ -72,7 +74,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
+import com.greeeatt.adbmanager.data.AdbPairingService
 import com.greeeatt.adbmanager.data.AdbServiceRecord
 import com.greeeatt.adbmanager.model.AppAction
 import com.greeeatt.adbmanager.model.AppEntry
@@ -401,34 +405,53 @@ private fun AppRow(
 private fun ConnectScreen(state: ManagerUiState, viewModel: MainViewModel) {
     val context = LocalContext.current
     val wirelessSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-    var host by rememberSaveable { mutableStateOf("") }
-    var pairingPort by rememberSaveable { mutableStateOf("") }
     var tlsPort by rememberSaveable { mutableStateOf("") }
-    var pairingCode by rememberSaveable { mutableStateOf("") }
+    var pairingNotice by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val pairingServices = state.services.filter { it.isPairing }
-    val connectServices = state.services.filterNot { it.isPairing }
-
-    LaunchedEffect(pairingServices.firstOrNull()?.host, pairingServices.firstOrNull()?.port) {
-        pairingServices.firstOrNull()?.let {
-            host = it.host
-            pairingPort = it.port.toString()
+    fun beginPairingNow() {
+        try {
+            context.startForegroundService(AdbPairingService.startIntent(context))
+            val settingsIntent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(":settings:fragment_args_key", "toggle_adb_wireless")
+            }
+            runCatching { context.startActivity(settingsIntent) }
+                .onFailure { context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            pairingNotice = "В настройках включите «Беспроводная отладка» и нажмите «Сопряжение с помощью кода». Код придёт в уведомление Android ADB Manager."
+        } catch (failure: Exception) {
+            pairingNotice = "Не удалось начать сопряжение: " + (failure.message ?: "проверьте разрешение на уведомления")
         }
     }
-    LaunchedEffect(connectServices.firstOrNull()?.host, connectServices.firstOrNull()?.port) {
-        connectServices.firstOrNull()?.let {
-            host = it.host
-            tlsPort = it.port.toString()
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = { granted ->
+            if (granted) {
+                beginPairingNow()
+            } else {
+                pairingNotice = "Разрешите уведомления для Android ADB Manager: код сопряжения вводится прямо в уведомлении."
+            }
+        }
+    )
+
+    val onBeginPairing = {
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            beginPairingNow()
         }
     }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("Подключение через Wireless debugging", style = MaterialTheme.typography.titleLarge)
+        Text("ADB через Wireless debugging", style = MaterialTheme.typography.titleLarge)
         Text(
-            "Единственный способ ADB-подключения: системное беспроводное сопряжение Android и защищённое TLS-соединение. Root и отдельное приложение Shizuku не требуются.",
+            "Сопряжение выполняется через системное уведомление — как в Shizuku. Приложение самостоятельно находит службу, а поле для шестизначного кода появляется прямо в уведомлении.",
             style = MaterialTheme.typography.bodyMedium
         )
 
@@ -437,72 +460,59 @@ private fun ConnectScreen(state: ManagerUiState, viewModel: MainViewModel) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Требуется Android 11 или новее", fontWeight = FontWeight.SemiBold)
                     Text(
-                        "На этом устройстве нет системного Wireless debugging pairing. Старый TCP/5555 и другие обходные способы намеренно не используются."
+                        "Эта версия Android не поддерживает локальное Wireless debugging pairing. Другие способы подключения намеренно не используются."
                     )
                 }
             }
         } else {
+            Text("1. Сопряжение", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Нажмите кнопку ниже. Откроются настройки разработчика, а приложение начнёт поиск pairing-службы в фоне. Затем включите Wireless debugging и выберите «Сопряжение с помощью кода»."
+            )
+            Button(
+                onClick = onBeginPairing,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Начать сопряжение") }
+
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("Когда служба будет найдена", fontWeight = FontWeight.SemiBold)
+                    Text("1. Откройте шторку уведомлений.")
+                    Text("2. Разверните уведомление «Служба найдена».")
+                    Text("3. Нажмите «Ввести код подключения» и отправьте шесть цифр.")
+                }
+            }
+            pairingNotice?.let {
+                Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+            }
+
+            Divider()
+            Text("2. Подключение к ADB", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "После успешного сопряжения найдите локальную TLS-службу. Порт динамический и отличается от pairing-порта."
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = viewModel::startDiscovery, enabled = !state.isDiscovering) {
-                    Text(if (state.isDiscovering) "Поиск…" else "Найти устройство")
-                }
-                OutlinedButton(onClick = viewModel::stopDiscovery, enabled = state.isDiscovering) {
-                    Text("Остановить")
-                }
+                Button(
+                    onClick = viewModel::startDiscovery,
+                    enabled = !state.isDiscovering,
+                    modifier = Modifier.weight(1f)
+                ) { Text(if (state.isDiscovering) "Поиск…" else "Найти TLS-службу") }
+                OutlinedButton(
+                    onClick = viewModel::stopDiscovery,
+                    enabled = state.isDiscovering
+                ) { Text("Остановить") }
             }
 
             if (state.services.isNotEmpty()) {
-                Text("Сервисы Wireless debugging", fontWeight = FontWeight.SemiBold)
+                Text("Найденные TLS-службы", fontWeight = FontWeight.SemiBold)
                 state.services.forEach { service ->
                     ServiceCard(service) {
-                        host = service.host
-                        if (service.isPairing) {
-                            pairingPort = service.port.toString()
-                        } else {
-                            tlsPort = service.port.toString()
-                            viewModel.connectTls(service.host, service.port)
-                        }
+                        tlsPort = service.port.toString()
+                        viewModel.connectTls("127.0.0.1", service.port)
                     }
                 }
             }
 
-            Divider()
-            Text("1. Сопряжение", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "Откройте системные настройки → Для разработчиков → Беспроводная отладка → Сопряжение с помощью кода. Выберите найденный Pairing service или введите адрес и порт вручную."
-            )
-            OutlinedTextField(
-                value = host,
-                onValueChange = { host = it.trim() },
-                label = { Text("IP-адрес устройства") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
-            OutlinedTextField(
-                value = pairingPort,
-                onValueChange = { pairingPort = it.filter(Char::isDigit).take(5) },
-                label = { Text("Pairing port") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
-            OutlinedTextField(
-                value = pairingCode,
-                onValueChange = { pairingCode = it.filter(Char::isDigit).take(6) },
-                label = { Text("Код сопряжения · 6 цифр") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
-            Button(
-                onClick = { viewModel.pair(host, pairingPort.toIntOrNull() ?: 0, pairingCode) },
-                enabled = host.isNotBlank() && (pairingPort.toIntOrNull()?.let { it in 1..65535 } == true) && pairingCode.length == 6,
-                modifier = Modifier.fillMaxWidth()
-            ) { Text("Сопрячь устройство") }
-
-            Divider()
-            Text("2. Защищённое подключение", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "После сопряжения выберите TLS connect service из списка. Его порт отличается от pairing port и может меняться."
-            )
             OutlinedTextField(
                 value = tlsPort,
                 onValueChange = { tlsPort = it.filter(Char::isDigit).take(5) },
@@ -511,28 +521,16 @@ private fun ConnectScreen(state: ManagerUiState, viewModel: MainViewModel) {
                 singleLine = true
             )
             Button(
-                onClick = { viewModel.connectTls(host, tlsPort.toIntOrNull() ?: 0) },
-                enabled = host.isNotBlank() && (tlsPort.toIntOrNull()?.let { it in 1..65535 } == true),
+                onClick = { viewModel.connectTls("127.0.0.1", tlsPort.toIntOrNull() ?: 0) },
+                enabled = tlsPort.toIntOrNull()?.let { it in 1..65535 } == true,
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Подключиться по TLS") }
 
-            Text(
-                "Сопряжение сохраняет доверенный ключ на устройстве. После перезагрузки или отключения Wireless debugging может потребоваться новое TLS-подключение; повторное сопряжение обычно не требуется, пока ключ не отозван.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = {
-                runCatching {
-                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-                }.onFailure {
-                    context.startActivity(Intent(Settings.ACTION_SETTINGS))
-                }
-            }) { Text("Настройки разработчика") }
             if (state.isConnected) {
-                Button(onClick = viewModel::disconnect) { Text("Отключить") }
+                Text(state.connectionStatus, color = MaterialTheme.colorScheme.primary)
+                OutlinedButton(onClick = viewModel::disconnect, modifier = Modifier.fillMaxWidth()) {
+                    Text("Отключить")
+                }
             }
         }
     }

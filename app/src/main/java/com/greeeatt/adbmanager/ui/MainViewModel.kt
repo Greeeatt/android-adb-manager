@@ -96,17 +96,6 @@ class MainViewModel(private val appContext: Context) : ViewModel() {
         mutableState.update { it.copy(isDiscovering = false) }
     }
 
-    fun pair(host: String, port: Int, code: String) {
-        viewModelScope.launch {
-            mutableState.update { it.copy(message = "Выполняется ADB pairing…", error = null) }
-            runCatching { adb.pairTls(host.trim(), port, code.trim()) }
-                .onSuccess {
-                    mutableState.update { it.copy(message = "Сопряжение завершено. Теперь выберите TLS connect service.") }
-                }
-                .onFailure { mutableState.update { it.copy(error = "Pairing: " + it.message) } }
-        }
-    }
-
     fun connectTls(host: String, port: Int) {
         viewModelScope.launch {
             mutableState.update { it.copy(message = "Подключение ADB TLS…", error = null) }
