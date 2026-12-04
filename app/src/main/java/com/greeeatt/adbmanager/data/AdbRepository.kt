@@ -14,28 +14,28 @@ import java.util.zip.ZipFile
 
 class AdbRepository(context: Context) {
     private val appContext = context.applicationContext
-    private val keyFile = File(appContext.filesDir, "adb/adbkey").apply {
-        parentFile?.mkdirs()
-    }
+    private val keyFile = File(appContext.filesDir, "adb/adbkey").apply { parentFile?.mkdirs() }
     private val keyProvider = FileKeyProvider(keyFile)
 
-    @Volatile
-    private var client: AdbClient? = null
+    @Volatile private var client: AdbClient? = null
 
     suspend fun pairTls(host: String, port: Int, code: String) = withContext(Dispatchers.IO) {
+        require(port in 1..65535) { "Некорректный pairing port" }
         require(code.matches(Regex("\\d{6}"))) { "Код pairing должен содержать 6 цифр" }
         val result = AdbClient.pairTls(host, port, code, keyProvider)
-        if (result.isFailure) {
-            throw result.exceptionOrNull() ?: IllegalStateException("ADB pairing failed")
+        check(result.isSuccess) {
+            result.exceptionOrNull()?.message ?: "ADB pairing завершился ошибкой"
         }
     }
 
     suspend fun connectTls(host: String, port: Int) = withContext(Dispatchers.IO) {
+        require(port in 1..65535) { "Некорректный TLS port" }
         closeClient()
         client = AdbClient.connectTls(host, port, keyProvider)
     }
 
     suspend fun connectTcp(host: String, port: Int) = withContext(Dispatchers.IO) {
+        require(port in 1..65535) { "Некорректный TCP port" }
         closeClient()
         client = AdbClient.connectTcp(host, port, keyProvider)
     }
@@ -43,18 +43,22 @@ class AdbRepository(context: Context) {
     suspend fun shell(command: String): String = withContext(Dispatchers.IO) {
         val active = requireNotNull(client) { "Сначала подключитесь к ADB" }
         val result = active.shell(command)
-        buildString {
+        val output = buildString {
             append(result.stdoutText)
             if (result.stderrText.isNotBlank()) {
                 if (isNotEmpty()) append('\n')
                 append(result.stderrText)
             }
-            if (!result.isSuccess) append("\n[exit=" + result.exitCode + "]")
-        }.ifBlank { if (result.isSuccess) "OK" else "Команда завершилась с ошибкой" }
+        }
+        check(result.isSuccess) {
+            output.ifBlank { "Shell command failed with exit code " + result.exitCode }
+        }
+        output.ifBlank { "OK" }
     }
 
     suspend fun install(file: File): String = withContext(Dispatchers.IO) {
         val active = requireNotNull(client) { "Сначала подключитесь к ADB" }
+        require(file.isFile && file.length() > 0) { "Файл APK пуст или отсутствует" }
         if (file.extension.equals("apk", ignoreCase = true)) {
             active.install.install(file).collect { }
         } else {
