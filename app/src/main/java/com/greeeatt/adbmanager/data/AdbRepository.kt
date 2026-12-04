@@ -1,0 +1,105 @@
+package com.greeeatt.adbmanager.data
+
+import android.content.Context
+import io.github.rhythmcache.adb.AdbClient
+import io.github.rhythmcache.adb.FileKeyProvider
+import io.github.rhythmcache.adb.io.RandomAccessSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.OutputStream
+import java.util.Collections
+import java.util.zip.ZipFile
+
+class AdbRepository(context: Context) {
+    private val appContext = context.applicationContext
+    private val keyFile = File(appContext.filesDir, "adb/adbkey").apply {
+        parentFile?.mkdirs()
+    }
+    private val keyProvider = FileKeyProvider(keyFile)
+
+    @Volatile
+    private var client: AdbClient? = null
+
+    suspend fun pairTls(host: String, port: Int, code: String) = withContext(Dispatchers.IO) {
+        require(code.matches(Regex("\\d{6}"))) { "Код pairing должен содержать 6 цифр" }
+        val result = AdbClient.pairTls(host, port, code, keyProvider)
+        if (result.isFailure) {
+            throw result.exceptionOrNull() ?: IllegalStateException("ADB pairing failed")
+        }
+    }
+
+    suspend fun connectTls(host: String, port: Int) = withContext(Dispatchers.IO) {
+        closeClient()
+        client = AdbClient.connectTls(host, port, keyProvider)
+    }
+
+    suspend fun connectTcp(host: String, port: Int) = withContext(Dispatchers.IO) {
+        closeClient()
+        client = AdbClient.connectTcp(host, port, keyProvider)
+    }
+
+    suspend fun shell(command: String): String = withContext(Dispatchers.IO) {
+        val active = requireNotNull(client) { "Сначала подключитесь к ADB" }
+        val result = active.shell(command)
+        buildString {
+            append(result.stdoutText)
+            if (result.stderrText.isNotBlank()) {
+                if (isNotEmpty()) append('\n')
+                append(result.stderrText)
+            }
+            if (!result.isSuccess) append("\n[exit=" + result.exitCode + "]")
+        }.ifBlank { if (result.isSuccess) "OK" else "Команда завершилась с ошибкой" }
+    }
+
+    suspend fun install(file: File): String = withContext(Dispatchers.IO) {
+        val active = requireNotNull(client) { "Сначала подключитесь к ADB" }
+        if (file.extension.equals("apk", ignoreCase = true)) {
+            active.install.install(file).collect { }
+        } else {
+            installSplitArchive(active, file)
+        }
+        "Установка завершена: " + file.name
+    }
+
+    private suspend fun installSplitArchive(active: AdbClient, archive: File) {
+        val splitDir = File(appContext.cacheDir, "adb-splits").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        try {
+            val sources = ZipFile(archive).use { zip ->
+                Collections.list(zip.entries())
+                    .filter { !it.isDirectory && it.name.endsWith(".apk", ignoreCase = true) }
+                    .mapIndexed { index, entry ->
+                        val output = File(splitDir, index.toString() + "_" + File(entry.name).name)
+                        zip.getInputStream(entry).use { input ->
+                            output.outputStream().use { out -> input.copyTo(out) }
+                        }
+                        output.name to RandomAccessSource.of(output)
+                    }
+            }
+            require(sources.isNotEmpty()) { "Архив не содержит APK-файлов" }
+            require(sources.any { it.first.contains("base.apk", ignoreCase = true) }) {
+                "В split-архиве отсутствует base.apk"
+            }
+            active.install.installMultiple(sources, flags = listOf("-r")).collect { }
+        } finally {
+            splitDir.deleteRecursively()
+        }
+    }
+
+    suspend fun pull(remotePath: String, output: OutputStream) = withContext(Dispatchers.IO) {
+        requireNotNull(client) { "Сначала подключитесь к ADB" }.sync.pull(remotePath, output)
+    }
+
+    fun disconnect() = closeClient()
+
+    fun isConnected(): Boolean = client != null
+
+    private fun closeClient() {
+        runCatching { client?.close() }
+        client = null
+    }
+}
