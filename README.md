@@ -1,39 +1,54 @@
 # Android ADB Manager
 
-An on-device Android ADB manager for Android 8.0+.
+Android package manager and device toolkit for Android 8.0+ (ADB Wireless debugging requires Android 11+).
 
-## Stack
+## Connection model
 
-- Kotlin 2.4.10 and Jetpack Compose Material 3
-- minSdk 26, targetSdk 35, compileSdk 35
-- Android Gradle Plugin 8.7.3, Gradle 8.10.2, JDK 17
-- adb-kt for ADB TCP/TLS and SPAKE2 pairing
-- NanoHTTPD for local APK upload, ZXing for QR codes
+The app uses **one connection path only**: Android Wireless debugging pairing followed by an authenticated ADB TLS connection. It discovers the pairing and connect services through Android NSD/mDNS and keeps its ADB identity in the app-private `filesDir/adb/` directory.
+
+The design borrows the wireless-debugging authorization flow used by Shizuku, but this app is independent:
+- No Shizuku application, SDK, API, or server is installed or required.
+- No legacy ADB TCP/5555, USB mode, root, or alternate connection fallback exists.
+- Pairing uses the six-digit code shown by Android. The TLS connect port is a separate, dynamic port.
+- The authenticated ADB shell runs with Android's shell identity (UID 2000); the permissions available to it depend on Android version and OEM firmware.
+
+**Scope note:** Shizuku's complete architecture additionally starts its own `app_process` daemon and exposes privileged system-service calls through Binder. This project reuses the Wireless debugging pairing/TLS connection principle only; it does not claim Shizuku-compatible Binder APIs. Device operations are issued over this app's own ADB shell connection.
 
 ## Features
 
-- Installed apps from PackageManager, user/system/disabled filters, search and sorting.
-- Single and bulk actions: disable/enable, clear data, uninstall for user 0, restore with pm install-existing, extract base APK.
-- Conservative debloat advice: protected Android components, caution categories and unknown packages. No third-party package is universally labelled safe.
-- Android 11+ Wireless debugging pairing over ADB TLS with discovery of _adb-tls-pairing._tcp and _adb-tls-connect._tcp.
-- Classic TCP/IP ADB connection for already-enabled ports.
-- Local HTTP upload server on port 8080, token URL, QR code, drag-and-drop APK/APKS/XAPK upload and ADB installation.
-- ADB shell command console with history, common commands and output copy.
-- Display size and density changes with a 15-second confirmation/rollback countdown.
-- Device reboot, Recovery and Bootloader commands.
+- Installed-app inventory with user/system/disabled filters, search and sorting.
+- Single and bulk package actions: disable/enable, clear data, uninstall for user 0, restore with `cmd package install-existing`, and extract APKs.
+- Conservative debloat guidance: core Android components are protected, vendor groups receive caution, and unknown packages are not declared safe.
+- Wireless debugging discovery, six-digit pairing, and TLS connection on Android 11+.
+- Install local APK, APKS and XAPK files over the active ADB TLS connection.
+- ADB shell console with command history and output copy.
+- Display-size/DPI changes with a 15-second confirmation and automatic rollback.
+- Reboot, Recovery and Bootloader commands where supported by the device.
 
-## Connection requirements
+## Connect a device
 
-The application does not acquire root and cannot silently turn on adbd. On Android 11+, enable Developer options → Wireless debugging and start the system “Pair device with pairing code” screen. Pairing and TLS connect use separate dynamic ports; mDNS discovery finds them. On Android 8–10 or TV devices, TCP port 5555 must already be enabled through an authorized method. A normal app cannot enable this privileged service by itself.
+1. On the target device, enable Developer options and **Wireless debugging**.
+2. Open **Pair device with pairing code** in the Wireless debugging screen.
+3. In this app, open the ADB tab and tap **Find device**. Select the Pairing service, enter the six-digit code shown by Android, and tap **Pair device**.
+4. Select the discovered TLS connect service. Its port is different from the pairing port and can change; tap **Connect over TLS**.
+5. Keep Wireless debugging enabled while using the connection. Android may require a new connection after reboot or after Wireless debugging is toggled off/on. Pair again only if the saved trust is revoked.
 
-The ADB RSA key is kept in app-private storage under filesDir/adb/. Use the HTTP upload server only on a trusted local network.
+Android 8–10 can install and run the app, but those versions do not provide the Android 11 Wireless debugging pairing flow. As the project deliberately has no TCP/5555 or USB fallback, ADB remote actions are unavailable there.
 
-## Build locally
+## Safety and limitations
 
-Run ./gradlew assembleDebug. Debug output is app/build/outputs/apk/debug/app-debug.apk.
+- The app does not obtain root or silently enable ADB.
+- ADB shell permissions vary by Android release and manufacturer. Not every system package can be changed.
+- Clearing app data and uninstalling for user 0 are destructive operations; verify the selected packages.
+- The shell tab runs commands as UID 2000. Only run commands you understand and only on devices you are authorized to administer.
+- APK installation uses Android's system file picker; the app does not open an unauthenticated HTTP upload server on the local network.
 
-The workflow also builds a development-signed release APK using the Android debug signing config. This is installable but is not a Play Store signing key.
+## Build
 
-## Download the APK from GitHub
+Run `./gradlew assembleDebug`. Debug output: `app/build/outputs/apk/debug/app-debug.apk`.
 
-Open Actions → Build Android APK → latest successful run → Artifacts → android-adb-manager-apks and download the ZIP. Install the contained debug APK. When a v* tag is pushed, the workflow also attaches APKs to a GitHub Release.
+The workflow also builds a development-signed release APK using the Android debug signing config. It is suitable for testing and direct installation, not Google Play distribution.
+
+## GitHub Actions
+
+Pushes to `main` build debug and release APKs. Concurrent builds for the same ref cancel the older run to avoid wasting Actions minutes. Download the ZIP from the latest successful run under **Artifacts → android-adb-manager-apks**. Tags matching `v*` also attach the APKs to a GitHub Release.

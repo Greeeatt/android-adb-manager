@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.os.Build
 import android.os.Environment
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.provider.MediaStore
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -12,11 +14,12 @@ import com.greeeatt.adbmanager.data.AdbNsdDiscovery
 import com.greeeatt.adbmanager.data.AdbRepository
 import com.greeeatt.adbmanager.data.AdbServiceRecord
 import com.greeeatt.adbmanager.data.InstalledAppsRepository
-import com.greeeatt.adbmanager.data.UploadServer
 import com.greeeatt.adbmanager.model.AppAction
 import com.greeeatt.adbmanager.model.AppEntry
 import com.greeeatt.adbmanager.model.AppFilter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,9 +27,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
-import java.net.Inet4Address
-import java.net.NetworkInterface
-import java.util.Collections
 
 data class ManagerUiState(
     val apps: List<AppEntry> = emptyList(),
@@ -39,8 +39,6 @@ data class ManagerUiState(
     val shellOutput: String = "ADB Shell готов. Подключитесь к ADB для выполнения команд.",
     val commandHistory: List<String> = emptyList(),
     val removedPackages: List<String> = emptyList(),
-    val serverRunning: Boolean = false,
-    val serverUrl: String? = null,
     val message: String? = null,
     val error: String? = null,
     val displayCountdown: Int? = null
@@ -51,7 +49,6 @@ class MainViewModel(private val appContext: Context) : ViewModel() {
     private val adb = AdbRepository(appContext)
     private val discovery = AdbNsdDiscovery(appContext)
     private val preferences = appContext.getSharedPreferences("adb_manager", Context.MODE_PRIVATE)
-    private var uploadServer: UploadServer? = null
     private var rollbackJob: Job? = null
     private var oldSize: String? = null
     private var oldDensity: String? = null
@@ -126,26 +123,6 @@ class MainViewModel(private val appContext: Context) : ViewModel() {
                 }
                 .onFailure {
                     mutableState.update { it.copy(isConnected = false, error = "ADB TLS: " + it.message) }
-                }
-        }
-    }
-
-    fun connectTcp(host: String, port: Int) {
-        viewModelScope.launch {
-            mutableState.update { it.copy(message = "Подключение ADB TCP…", error = null) }
-            runCatching { adb.connectTcp(host.trim(), port) }
-                .onSuccess {
-                    mutableState.update {
-                        it.copy(
-                            isConnected = true,
-                            connectionStatus = "Подключено: " + host.trim() + ":" + port,
-                            message = "ADB TCP подключён"
-                        )
-                    }
-                    refreshApps()
-                }
-                .onFailure {
-                    mutableState.update { it.copy(isConnected = false, error = "ADB TCP: " + it.message) }
                 }
         }
     }
@@ -264,35 +241,42 @@ class MainViewModel(private val appContext: Context) : ViewModel() {
         }
     }
 
-    fun startUploadServer() {
-        if (uploadServer != null || !mutableState.value.isConnected) return
-        runCatching {
-            val server = UploadServer(8080) { file ->
-                try { adb.install(file) } finally { file.delete() }
+    fun installFile(uri: Uri) {
+        if (!mutableState.value.isConnected) return
+        viewModelScope.launch {
+            mutableState.update { it.copy(message = "Подготовка файла установки…", error = null) }
+            var temporaryFile: File? = null
+            try {
+                val localFile = withContext(Dispatchers.IO) {
+                    val displayName = appContext.contentResolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                    } ?: "package.apk"
+                    val extension = displayName.substringAfterLast('.', "").lowercase()
+                    require(extension in setOf("apk", "apks", "xapk")) {
+                        "Поддерживаются только файлы APK, APKS и XAPK"
+                    }
+                    val destination = File(appContext.cacheDir, "install-${System.nanoTime()}.$extension")
+                    appContext.contentResolver.openInputStream(uri)?.use { input ->
+                        destination.outputStream().use { output -> input.copyTo(output) }
+                    } ?: error("Не удалось прочитать выбранный файл")
+                    require(destination.isFile && destination.length() > 0L) { "Выбранный файл пуст" }
+                    destination
+                }
+                temporaryFile = localFile
+                val result = adb.install(localFile)
+                mutableState.update { it.copy(message = result) }
+            } catch (failure: Exception) {
+                mutableState.update { it.copy(error = "Установка: " + (failure.message ?: "неизвестная ошибка")) }
+            } finally {
+                withContext(Dispatchers.IO) { temporaryFile?.delete() }
             }
-            server.start(10_000, false)
-            uploadServer = server
-            mutableState.update {
-                it.copy(
-                    serverRunning = true,
-                    serverUrl = "http://" + localIpv4Address() + ":8080" + server.securePath,
-                    message = "HTTP-сервер запущен"
-                )
-            }
-        }.onFailure { mutableState.update { it.copy(error = "HTTP-сервер: " + it.message) } }
-    }
-
-    fun stopUploadServer() {
-        uploadServer?.stop()
-        uploadServer = null
-        mutableState.update { it.copy(serverRunning = false, serverUrl = null) }
-    }
-
-    private fun localIpv4Address(): String {
-        val interfaces = Collections.list(NetworkInterface.getNetworkInterfaces())
-        val addresses = interfaces.flatMap { Collections.list(it.inetAddresses) }
-        return addresses.firstOrNull { !it.isLoopbackAddress && it is Inet4Address && it.isSiteLocalAddress }
-            ?.hostAddress ?: "127.0.0.1"
+        }
     }
 
     fun applyDisplaySettings(size: String?, density: String?) {
@@ -376,7 +360,6 @@ class MainViewModel(private val appContext: Context) : ViewModel() {
 
     override fun onCleared() {
         stopDiscovery()
-        stopUploadServer()
         adb.disconnect()
         rollbackJob?.cancel()
         super.onCleared()

@@ -1,13 +1,14 @@
 package com.greeeatt.adbmanager.ui
 
 import android.content.ClipData
+import android.os.Build
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.Color
 import android.provider.Settings
 import androidx.compose.foundation.Image
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,7 +24,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
@@ -78,8 +78,6 @@ import com.greeeatt.adbmanager.model.AppAction
 import com.greeeatt.adbmanager.model.AppEntry
 import com.greeeatt.adbmanager.model.AppFilter
 import com.greeeatt.adbmanager.model.DebloatAdvisor
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.qrcode.QRCodeWriter
 import java.util.Locale
 
 private enum class MainTab(val label: String) {
@@ -402,11 +400,11 @@ private fun AppRow(
 @Composable
 private fun ConnectScreen(state: ManagerUiState, viewModel: MainViewModel) {
     val context = LocalContext.current
-    var host by rememberSaveable { mutableStateOf("127.0.0.1") }
+    val wirelessSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+    var host by rememberSaveable { mutableStateOf("") }
     var pairingPort by rememberSaveable { mutableStateOf("") }
     var tlsPort by rememberSaveable { mutableStateOf("") }
     var pairingCode by rememberSaveable { mutableStateOf("") }
-    var tcpPort by rememberSaveable { mutableStateOf("5555") }
 
     val pairingServices = state.services.filter { it.isPairing }
     val connectServices = state.services.filterNot { it.isPairing }
@@ -428,74 +426,103 @@ private fun ConnectScreen(state: ManagerUiState, viewModel: MainViewModel) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-        Text("Подключение к ADB", style = MaterialTheme.typography.titleLarge)
+        Text("Подключение через Wireless debugging", style = MaterialTheme.typography.titleLarge)
         Text(
-            "Без root. Включите «Для разработчиков → Беспроводная отладка». Для Android 11+ используйте pairing, для Android 8–10 и ТВ — заранее включённый TCP/IP.",
+            "Единственный способ ADB-подключения: системное беспроводное сопряжение Android и защищённое TLS-соединение. Root и отдельное приложение Shizuku не требуются.",
             style = MaterialTheme.typography.bodyMedium
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = viewModel::startDiscovery, enabled = !state.isDiscovering) {
-                Text(if (state.isDiscovering) "Поиск…" else "Поиск mDNS")
+
+        if (!wirelessSupported) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Требуется Android 11 или новее", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "На этом устройстве нет системного Wireless debugging pairing. Старый TCP/5555 и другие обходные способы намеренно не используются."
+                    )
+                }
             }
-            OutlinedButton(onClick = viewModel::stopDiscovery, enabled = state.isDiscovering) {
-                Text("Остановить")
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = viewModel::startDiscovery, enabled = !state.isDiscovering) {
+                    Text(if (state.isDiscovering) "Поиск…" else "Найти устройство")
+                }
+                OutlinedButton(onClick = viewModel::stopDiscovery, enabled = state.isDiscovering) {
+                    Text("Остановить")
+                }
             }
-        }
-        if (state.services.isNotEmpty()) {
-            Text("Найденные сервисы", fontWeight = FontWeight.SemiBold)
-            state.services.forEach { service ->
-                ServiceCard(service) {
-                    host = service.host
-                    if (service.isPairing) {
-                        pairingPort = service.port.toString()
-                    } else {
-                        tlsPort = service.port.toString()
-                        viewModel.connectTls(service.host, service.port)
+
+            if (state.services.isNotEmpty()) {
+                Text("Сервисы Wireless debugging", fontWeight = FontWeight.SemiBold)
+                state.services.forEach { service ->
+                    ServiceCard(service) {
+                        host = service.host
+                        if (service.isPairing) {
+                            pairingPort = service.port.toString()
+                        } else {
+                            tlsPort = service.port.toString()
+                            viewModel.connectTls(service.host, service.port)
+                        }
                     }
                 }
             }
-        }
-        Divider()
-        Text("Wireless debugging · Android 11+", style = MaterialTheme.typography.titleMedium)
-        OutlinedTextField(
-            value = host, onValueChange = { host = it },
-            label = { Text("IP-адрес") }, modifier = Modifier.fillMaxWidth(), singleLine = true
-        )
-        OutlinedTextField(
-            value = pairingPort, onValueChange = { pairingPort = it.filter(Char::isDigit) },
-            label = { Text("Pairing port") }, modifier = Modifier.fillMaxWidth(), singleLine = true
-        )
-        OutlinedTextField(
-            value = pairingCode, onValueChange = { pairingCode = it.filter(Char::isDigit).take(6) },
-            label = { Text("6-значный код сопряжения") }, modifier = Modifier.fillMaxWidth(), singleLine = true
-        )
-        Button(
-            onClick = { viewModel.pair(host, pairingPort.toIntOrNull() ?: 0, pairingCode) },
-            enabled = pairingPort.toIntOrNull() != null && pairingCode.length == 6
-        ) { Text("Сопрячь устройство") }
-        OutlinedTextField(
-            value = tlsPort, onValueChange = { tlsPort = it.filter(Char::isDigit) },
-            label = { Text("TLS connect port") }, modifier = Modifier.fillMaxWidth(), singleLine = true
-        )
-        Button(
-            onClick = { viewModel.connectTls(host, tlsPort.toIntOrNull() ?: 0) },
-            enabled = tlsPort.toIntOrNull() != null
-        ) { Text("Подключиться TLS") }
 
-        Divider()
-        Text("Классический ADB TCP/IP · Android 8–10 / ТВ", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "Порт 5555 должен быть заранее включён на целевом устройстве. Обычное приложение не может включить этот режим без уже имеющегося привилегированного канала.",
-            style = MaterialTheme.typography.bodySmall
-        )
-        OutlinedTextField(
-            value = tcpPort, onValueChange = { tcpPort = it.filter(Char::isDigit) },
-            label = { Text("TCP port") }, modifier = Modifier.fillMaxWidth(), singleLine = true
-        )
-        Button(
-            onClick = { viewModel.connectTcp(host, tcpPort.toIntOrNull() ?: 5555) },
-            enabled = tcpPort.toIntOrNull() != null
-        ) { Text("Подключиться TCP") }
+            Divider()
+            Text("1. Сопряжение", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Откройте системные настройки → Для разработчиков → Беспроводная отладка → Сопряжение с помощью кода. Выберите найденный Pairing service или введите адрес и порт вручную."
+            )
+            OutlinedTextField(
+                value = host,
+                onValueChange = { host = it.trim() },
+                label = { Text("IP-адрес устройства") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = pairingPort,
+                onValueChange = { pairingPort = it.filter(Char::isDigit).take(5) },
+                label = { Text("Pairing port") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = pairingCode,
+                onValueChange = { pairingCode = it.filter(Char::isDigit).take(6) },
+                label = { Text("Код сопряжения · 6 цифр") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            Button(
+                onClick = { viewModel.pair(host, pairingPort.toIntOrNull() ?: 0, pairingCode) },
+                enabled = host.isNotBlank() && (pairingPort.toIntOrNull()?.let { it in 1..65535 } == true) && pairingCode.length == 6,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Сопрячь устройство") }
+
+            Divider()
+            Text("2. Защищённое подключение", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "После сопряжения выберите TLS connect service из списка. Его порт отличается от pairing port и может меняться."
+            )
+            OutlinedTextField(
+                value = tlsPort,
+                onValueChange = { tlsPort = it.filter(Char::isDigit).take(5) },
+                label = { Text("TLS connect port") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            Button(
+                onClick = { viewModel.connectTls(host, tlsPort.toIntOrNull() ?: 0) },
+                enabled = host.isNotBlank() && (tlsPort.toIntOrNull()?.let { it in 1..65535 } == true),
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Подключиться по TLS") }
+
+            Text(
+                "Сопряжение сохраняет доверенный ключ на устройстве. После перезагрузки или отключения Wireless debugging может потребоваться новое TLS-подключение; повторное сопряжение обычно не требуется, пока ключ не отозван.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = {
                 runCatching {
@@ -508,11 +535,6 @@ private fun ConnectScreen(state: ManagerUiState, viewModel: MainViewModel) {
                 Button(onClick = viewModel::disconnect) { Text("Отключить") }
             }
         }
-        Text(
-            "Код pairing показывается в системном окне. Настройки можно открыть рядом в режиме разделённого экрана и ввести код вручную.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
     }
 }
 
@@ -537,40 +559,28 @@ private fun ServiceCard(service: AdbServiceRecord, onClick: () -> Unit) {
 
 @Composable
 private fun InstallerScreen(state: ManagerUiState, viewModel: MainViewModel) {
-    val qrBitmap = remember(state.serverUrl) { state.serverUrl?.let(::createQrBitmap) }
+    val picker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> uri?.let(viewModel::installFile) }
+    )
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Установка APK по Wi‑Fi", style = MaterialTheme.typography.titleLarge)
+        Text("Установка приложений", style = MaterialTheme.typography.titleLarge)
         Text(
-            "Запустите локальный HTTP-сервер на порту 8080. Откройте QR-ссылку на другом устройстве в той же Wi‑Fi сети и отправьте .apk, .apks или .xapk."
+            "Выберите файл APK, APKS или XAPK на этом устройстве. Установка выполняется через активное защищённое ADB TLS-соединение."
         )
-        if (!state.serverRunning) {
-            Button(
-                onClick = viewModel::startUploadServer,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = state.isConnected
-            ) { Text("Запустить сервер") }
-        } else {
-            Button(onClick = viewModel::stopUploadServer, modifier = Modifier.fillMaxWidth()) {
-                Text("Остановить сервер")
-            }
-            qrBitmap?.let {
-                Image(it.asImageBitmap(), contentDescription = "QR-код загрузки", modifier = Modifier.size(220.dp))
-            }
-            state.serverUrl?.let { url ->
-                SelectionContainer { Text(url, fontWeight = FontWeight.SemiBold) }
-            }
-            Text(
-                "Сервер доступен устройствам в локальной сети, знающим URL. Не запускайте его в публичных сетях.",
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
+        Button(
+            onClick = { picker.launch(arrayOf("*/*")) },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = state.isConnected
+        ) { Text("Выбрать APK / APKS / XAPK") }
         if (!state.isConnected) {
-            Text("Для установки требуется активное ADB-подключение.", color = MaterialTheme.colorScheme.error)
+            Text(
+                "Сначала подключитесь через Wireless debugging на вкладке ADB.",
+                color = MaterialTheme.colorScheme.error
+            )
         }
     }
 }
@@ -701,17 +711,6 @@ private fun ToolsScreen(state: ManagerUiState, viewModel: MainViewModel) {
         )
     }
 }
-
-private fun createQrBitmap(value: String): Bitmap? = runCatching {
-    val matrix = QRCodeWriter().encode(value, BarcodeFormat.QR_CODE, 480, 480)
-    Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888).apply {
-        for (x in 0 until matrix.width) {
-            for (y in 0 until matrix.height) {
-                setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
-            }
-        }
-    }
-}.getOrNull()
 
 private fun formatBytes(bytes: Long): String = when {
     bytes <= 0L -> "—"

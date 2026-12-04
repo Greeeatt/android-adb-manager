@@ -35,12 +35,6 @@ class AdbRepository(context: Context) {
         client = AdbClient.connectTls(host, port, keyProvider)
     }
 
-    suspend fun connectTcp(host: String, port: Int) = withContext(Dispatchers.IO) {
-        require(port in 1..65535) { "Некорректный TCP port" }
-        closeClient()
-        client = AdbClient.connectTcp(host, port, keyProvider)
-    }
-
     suspend fun shell(command: String): String = withContext(Dispatchers.IO) {
         val active = requireNotNull(client) { "Сначала подключитесь к ADB" }
         val result = active.shell(command)
@@ -86,8 +80,11 @@ class AdbRepository(context: Context) {
                     }
             }
             require(sources.isNotEmpty()) { "Архив не содержит APK-файлов" }
-            require(sources.any { it.first.contains("base.apk", ignoreCase = true) }) {
-                "В split-архиве отсутствует base.apk"
+            require(sources.any { source ->
+                val apkName = source.first.substringAfter('_').lowercase()
+                apkName == "base.apk" || (apkName.startsWith("base-") && apkName.endsWith(".apk"))
+            }) {
+                "В split-архиве отсутствует базовый APK (base.apk)"
             }
             active.install.installMultiple(sources, flags = listOf("-r")).collect { }
         } finally {
