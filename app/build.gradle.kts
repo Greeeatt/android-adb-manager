@@ -4,6 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 android {
+    // Kotlin 2.4.10 is aligned with the ADB protocol library metadata.
     namespace = "com.greeeatt.adbmanager"
     compileSdk = 35
     defaultConfig {
